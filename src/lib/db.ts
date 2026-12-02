@@ -83,11 +83,41 @@ export async function dashboardData(userId:number) {
  const ownerId=await primaryAdminId()??userId;
  const bills=await many("SELECT id,bill_date AS billDate,period_from AS periodFrom,period_to AS periodTo,ac,other,total,avg_per_day AS avgPerDay,generation,transmission,system_loss AS systemLoss,ancillary,bill,price_per_kwh AS pricePerKwh,ac_first_floor AS acFirstFloor,ac_second_floor AS acSecondFloor,comment FROM bills WHERE user_id=? ORDER BY COALESCE(bill_date,period_to) DESC,id DESC",[ownerId]);
  const ac=await many(`SELECT ac_readings.id,CASE room WHEN 'Total Home Office Consumption' THEN 'Home Office' WHEN 'Total 1F AC Consumption' THEN 'Living Room' WHEN 'Total 2F AC Consumption' THEN 'Masters Bedroom' ELSE room END AS room,period_from AS "from",period_to AS "to",kwh,source,ac_reading_hours.operation_hours AS operationHours FROM ac_readings LEFT JOIN ac_reading_hours ON ac_reading_hours.ac_reading_id=ac_readings.id WHERE ac_readings.user_id=? ORDER BY period_from DESC,ac_readings.id DESC`,[ownerId]);
- const meters=await many("SELECT id,reading_date AS date,reading FROM meter_readings WHERE user_id=? ORDER BY reading_date DESC,id DESC",[ownerId]); return {bills,ac,meters};
+ const matchedBills=bills.map((bill:any)=>{
+  if(!bill.periodFrom||!bill.periodTo)return bill;
+  const billStart=Date.parse(String(bill.periodFrom)+"T00:00:00Z"),billEnd=Date.parse(String(bill.periodTo)+"T00:00:00Z");
+  if(!Number.isFinite(billStart)||!Number.isFinite(billEnd)||billEnd<billStart)return bill;
+  let acKwh=0,hasReading=false;
+  for(const reading of ac as any[]){
+   const readingStart=Date.parse(String(reading.from)+"T00:00:00Z"),readingEnd=Date.parse(String(reading.to)+"T00:00:00Z");
+   if(!Number.isFinite(readingStart)||!Number.isFinite(readingEnd)||readingEnd<readingStart)continue;
+   const overlapStart=Math.max(billStart,readingStart),overlapEnd=Math.min(billEnd,readingEnd);
+   if(overlapEnd<overlapStart)continue;
+   hasReading=true;
+   const readingDays=Math.floor((readingEnd-readingStart)/86400000)+1,overlapDays=Math.floor((overlapEnd-overlapStart)/86400000)+1;
+   const ratio=overlapDays===readingDays?1:overlapDays/readingDays;
+   acKwh+=Number(reading.kwh)*ratio;
+  }
+  if(!hasReading)return bill;
+  const totalAc=Math.round(acKwh*100)/100;
+  const other=typeof bill.total==="number"?Math.max(0,Math.round((bill.total-totalAc)*100)/100):bill.other;
+  return {...bill,ac:totalAc,other};
+ });
+ const meters=await many("SELECT id,reading_date AS date,reading FROM meter_readings WHERE user_id=? ORDER BY reading_date DESC,id DESC",[ownerId]); return {bills:matchedBills,ac,meters};
 }
 export async function insertBill(userId:number,r:Record<string,string|number|null>) { return run("INSERT INTO bills(user_id,bill_date,period_from,period_to,ac,other,total,avg_per_day,generation,transmission,system_loss,ancillary,bill,price_per_kwh,comment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",[userId,r.billDate,r.periodFrom,r.periodTo,r.ac,r.other,r.total,r.avgPerDay,r.generation,r.transmission,r.systemLoss,r.ancillary,r.bill,r.pricePerKwh,r.comment]); }
 export async function updateBill(userId:number,id:number,r:Record<string,string|number|null>) { return run("UPDATE bills SET bill_date=?,period_from=?,period_to=?,ac=?,other=?,total=?,avg_per_day=?,generation=?,transmission=?,system_loss=?,ancillary=?,bill=?,price_per_kwh=?,comment=? WHERE id=? AND user_id=?",[r.billDate,r.periodFrom,r.periodTo,r.ac,r.other,r.total,r.avgPerDay,r.generation,r.transmission,r.systemLoss,r.ancillary,r.bill,r.pricePerKwh,r.comment,id,userId]); }
 export async function deleteBill(userId:number,id:number) { return run("DELETE FROM bills WHERE id=? AND user_id=?",[id,userId]); }
+export async function updateAc(userId:number,id:number,r:Record<string,string|number|null>) {
+ const result=await run("UPDATE ac_readings SET room=?,period_from=?,period_to=?,kwh=? WHERE id=? AND user_id=?",[r.room,r.from,r.to,r.kwh,id,userId]);
+ const changed=Number(result.changes??result.rowsAffected??0);
+ if(changed>0){
+  if(r.operationHours==null)await run("DELETE FROM ac_reading_hours WHERE ac_reading_id=?",[id]);
+  else await run("INSERT INTO ac_reading_hours(ac_reading_id,operation_hours) VALUES(?,?) ON CONFLICT(ac_reading_id) DO UPDATE SET operation_hours=excluded.operation_hours",[id,r.operationHours]);
+ }
+ return result;
+}
+
 export async function insertAc(userId:number,r:Record<string,string|number|null>) {
  const result=await run("INSERT INTO ac_readings(user_id,room,period_from,period_to,kwh) VALUES(?,?,?,?,?)",[userId,r.room,r.from,r.to,r.kwh]);
  if(r.operationHours!=null) {

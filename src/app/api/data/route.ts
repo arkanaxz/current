@@ -92,10 +92,10 @@ export async function PATCH(request: Request) {
     const periodFrom = row.periodFrom ? dateString(row.periodFrom) : null;
     const periodTo = row.periodTo ? dateString(row.periodTo) : null;
     if (row.billDate && !billDate || !periodFrom || !periodTo || periodFrom>periodTo) return NextResponse.json({ error: "Enter valid billing period dates." }, { status: 400 });
-    calculateBillMetrics(values,periodFrom,periodTo);
     const fields = ["ac","other","total","avgPerDay","generation","transmission","systemLoss","ancillary","bill","pricePerKwh"] as const;
     const values = Object.fromEntries(fields.map((key) => [key, optionalNumber(row[key])]));
     if (Object.values(values).some((value) => value === undefined)) return NextResponse.json({ error: "Use numeric values for bill amounts and rates." }, { status: 400 });
+    calculateBillMetrics(values,periodFrom,periodTo);
     logDetails={billId:id,billDate,periodFrom,periodTo,total:values.total,bill:values.bill};
     await logActivity(user,"data.bill.edit","bill","started","Updating a bill entry.",logDetails);
     const result = await updateBill(user.id, id, { ...values, billDate, periodFrom, periodTo, comment: text(row.comment, 500) } as Record<string, string | number | null>);

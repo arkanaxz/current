@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/auth";
-import { dashboardData, deleteBill, insertAc, insertBill, insertMeter, logActivity, updateBill } from "@/lib/db";
+import { dashboardData, deleteBill, insertAc, insertBill, insertMeter, logActivity, updateAc, updateBill } from "@/lib/db";
 import { dateString, optionalNumber, text } from "@/lib/validation";
 
 export const runtime = "nodejs";
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     } else if (type === "ac") {
       const room=text(row.room,40),from=dateString(row.from),to=dateString(row.to),kwh=optionalNumber(row.kwh),days=optionalNumber(row.operationDays),hours=optionalNumber(row.operationHours),minutes=optionalNumber(row.operationMinutes);
       const invalidTime=days===undefined||hours===undefined||minutes===undefined||days!=null&&(!Number.isInteger(days)||days<0)||hours!=null&&(!Number.isInteger(hours)||hours<0)||minutes!=null&&(!Number.isInteger(minutes)||minutes<0||minutes>59);
-      if(!["Home Office","Living Room","Masters Bedroom"].includes(room??"")||!from||!to||kwh==null||kwh===undefined||kwh<0||invalidTime)return NextResponse.json({error:"Choose a room, enter a date range and non-negative kWh, and enter whole days/hours plus 0–59 minutes."},{status:400});
+      if(!["Home Office","Living Room","Masters Bedroom"].includes(room??"")||!from||!to||from>to||kwh==null||kwh===undefined||kwh<0||invalidTime)return NextResponse.json({error:"Choose a room, enter a date range and non-negative kWh, and enter whole days/hours plus 0–59 minutes."},{status:400});
       const operationHours=days==null&&hours==null&&minutes==null?null:(days??0)*24+(hours??0)+(minutes??0)/60;
       logAction="data.ac.add";logTarget="ac_reading";logDetails={room,from,to,kwh,operationHours};
       await logActivity(user,logAction,logTarget,"started","Saving an AC reading.",logDetails);
@@ -62,9 +62,23 @@ export async function PATCH(request: Request) {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
   if (user.role !== "admin") return NextResponse.json({ error: "Only the Admin can change household readings." }, { status: 403 });
-  let logDetails:Record<string,unknown>={};
+  let logDetails:Record<string,unknown>={},logAction="data.bill.edit",logTarget="bill";
   try {
     const { id, type, row } = await request.json();
+    if(type==="ac"){
+      logAction="data.ac.edit";logTarget="ac_reading";
+      if(!Number.isSafeInteger(id)||id<1||!row||typeof row!=="object")return NextResponse.json({error:"Invalid AC update."},{status:400});
+      const room=text(row.room,40),from=dateString(row.from),to=dateString(row.to),kwh=optionalNumber(row.kwh),days=optionalNumber(row.operationDays),hours=optionalNumber(row.operationHours),minutes=optionalNumber(row.operationMinutes);
+      const invalidTime=days===undefined||hours===undefined||minutes===undefined||days!=null&&(!Number.isInteger(days)||days<0)||hours!=null&&(!Number.isInteger(hours)||hours<0)||minutes!=null&&(!Number.isInteger(minutes)||minutes<0||minutes>59);
+      if(!["Home Office","Living Room","Masters Bedroom"].includes(room??"")||!from||!to||from>to||kwh==null||kwh===undefined||kwh<0||invalidTime)return NextResponse.json({error:"Choose a room, valid date range and non-negative kWh, and enter whole days/hours plus 0–59 minutes."},{status:400});
+      const operationHours=days==null&&hours==null&&minutes==null?null:(days??0)*24+(hours??0)+(minutes??0)/60;
+      logDetails={readingId:id,room,from,to,kwh,operationHours};
+      await logActivity(user,logAction,logTarget,"started","Updating an AC reading.",logDetails);
+      const result=await updateAc(user.id,id,{room,from,to,kwh,operationHours});
+      if(Number(result.changes??result.rowsAffected??0)===0){await logActivity(user,logAction,logTarget,"error","AC reading was not found.",logDetails);return NextResponse.json({error:"AC reading not found."},{status:404})}
+      await logActivity(user,logAction,logTarget,"success","AC reading updated.",logDetails);
+      return NextResponse.json({ok:true},{headers:{"Cache-Control":"private, no-store"}});
+    }
     if (type !== "bill" || !Number.isSafeInteger(id) || id < 1 || !row || typeof row !== "object") return NextResponse.json({ error: "Invalid bill update." }, { status: 400 });
     const billDate = row.billDate ? dateString(row.billDate) : null;
     const periodFrom = row.periodFrom ? dateString(row.periodFrom) : null;
@@ -80,8 +94,8 @@ export async function PATCH(request: Request) {
     await logActivity(user,"data.bill.edit","bill","success","Bill entry updated.",logDetails);
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
-    await logActivity(user,"data.bill.edit","bill","error","Bill update failed.",logDetails);
-    return NextResponse.json({ error: "Could not update the bill." }, { status: 500 });
+    await logActivity(user,logAction,logTarget,"error",logAction==="data.ac.edit"?"AC reading update failed.":"Bill update failed.",logDetails);
+    return NextResponse.json({ error: logAction==="data.ac.edit"?"Could not update the AC reading.":"Could not update the bill." }, { status: 500 });
   }
 }
 

@@ -5,6 +5,13 @@ import { dateString, optionalNumber, text } from "@/lib/validation";
 
 export const runtime = "nodejs";
 
+function calculateBillMetrics(values:Record<string,number|null|undefined>,periodFrom:string,periodTo:string){
+  const total=values.total,bill=values.bill;
+  const cycleDays=(Date.parse(periodTo+"T00:00:00Z")-Date.parse(periodFrom+"T00:00:00Z"))/86400000;
+  if(total!=null&&cycleDays>0)values.avgPerDay=Number((total/cycleDays).toFixed(2));
+  if(total!=null&&total>0&&bill!=null)values.pricePerKwh=Number((bill/total).toFixed(2));
+}
+
 export async function GET() {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Sign in required." }, { status: 401 });
@@ -27,7 +34,8 @@ export async function POST(request: Request) {
       const fields = ["ac","other","total","avgPerDay","generation","transmission","systemLoss","ancillary","bill","pricePerKwh"] as const;
       const values = Object.fromEntries(fields.map((key) => [key, optionalNumber(row[key])]));
       if (Object.values(values).some((value) => value === undefined)) return NextResponse.json({ error: "Use numeric values for bill amounts and rates." }, { status: 400 });
-      if (!periodFrom || !periodTo) return NextResponse.json({ error: "Enter the billing period start and end dates." }, { status: 400 });
+      if (!periodFrom || !periodTo || periodFrom>periodTo) return NextResponse.json({ error: "Enter a valid billing period with the start on or before the end date." }, { status: 400 });
+      calculateBillMetrics(values,periodFrom,periodTo);
       logAction="data.bill.add";logTarget="bill";logDetails={billDate,periodFrom,periodTo,total:values.total,bill:values.bill};
       await logActivity(user,logAction,logTarget,"started","Saving a bill entry.",logDetails);
       await insertBill(user.id, { ...values, billDate, periodFrom, periodTo, comment: text(row.comment, 500) } as Record<string, string | number | null>);
@@ -83,7 +91,8 @@ export async function PATCH(request: Request) {
     const billDate = row.billDate ? dateString(row.billDate) : null;
     const periodFrom = row.periodFrom ? dateString(row.periodFrom) : null;
     const periodTo = row.periodTo ? dateString(row.periodTo) : null;
-    if (row.billDate && !billDate || !periodFrom || !periodTo) return NextResponse.json({ error: "Enter valid billing period dates." }, { status: 400 });
+    if (row.billDate && !billDate || !periodFrom || !periodTo || periodFrom>periodTo) return NextResponse.json({ error: "Enter valid billing period dates." }, { status: 400 });
+    calculateBillMetrics(values,periodFrom,periodTo);
     const fields = ["ac","other","total","avgPerDay","generation","transmission","systemLoss","ancillary","bill","pricePerKwh"] as const;
     const values = Object.fromEntries(fields.map((key) => [key, optionalNumber(row[key])]));
     if (Object.values(values).some((value) => value === undefined)) return NextResponse.json({ error: "Use numeric values for bill amounts and rates." }, { status: 400 });

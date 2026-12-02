@@ -84,9 +84,15 @@ export async function dashboardData(userId:number) {
  const bills=await many("SELECT id,bill_date AS billDate,period_from AS periodFrom,period_to AS periodTo,ac,other,total,avg_per_day AS avgPerDay,generation,transmission,system_loss AS systemLoss,ancillary,bill,price_per_kwh AS pricePerKwh,ac_first_floor AS acFirstFloor,ac_second_floor AS acSecondFloor,comment FROM bills WHERE user_id=? ORDER BY COALESCE(bill_date,period_to) DESC,id DESC",[ownerId]);
  const ac=await many(`SELECT ac_readings.id,CASE room WHEN 'Total Home Office Consumption' THEN 'Home Office' WHEN 'Total 1F AC Consumption' THEN 'Living Room' WHEN 'Total 2F AC Consumption' THEN 'Masters Bedroom' ELSE room END AS room,period_from AS "from",period_to AS "to",kwh,source,ac_reading_hours.operation_hours AS operationHours FROM ac_readings LEFT JOIN ac_reading_hours ON ac_reading_hours.ac_reading_id=ac_readings.id WHERE ac_readings.user_id=? ORDER BY period_from DESC,ac_readings.id DESC`,[ownerId]);
  const matchedBills=bills.map((bill:any)=>{
-  if(!bill.periodFrom||!bill.periodTo)return bill;
-  const billStart=Date.parse(String(bill.periodFrom)+"T00:00:00Z"),billEnd=Date.parse(String(bill.periodTo)+"T00:00:00Z");
-  if(!Number.isFinite(billStart)||!Number.isFinite(billEnd)||billEnd<billStart)return bill;
+  let avgPerDay=bill.avgPerDay,pricePerKwh=bill.pricePerKwh;
+  if(bill.periodFrom&&bill.periodTo){
+   const cycleDays=(Date.parse(String(bill.periodTo)+"T00:00:00Z")-Date.parse(String(bill.periodFrom)+"T00:00:00Z"))/86400000;
+   if(typeof bill.total==="number"&&cycleDays>0)avgPerDay=Math.round((bill.total/cycleDays)*100)/100;
+  }
+  if(typeof bill.total==="number"&&bill.total>0&&typeof bill.bill==="number")pricePerKwh=Math.round((bill.bill/bill.total)*100)/100;
+  if(!bill.periodFrom||!bill.periodTo)return {...bill,avgPerDay,pricePerKwh};
+  const billStart=Date.parse(String(bill.periodFrom)+"T00:00:00Z")+86400000,billEnd=Date.parse(String(bill.periodTo)+"T00:00:00Z");
+  if(!Number.isFinite(billStart)||!Number.isFinite(billEnd)||billEnd<billStart)return {...bill,avgPerDay,pricePerKwh};
   let acKwh=0,hasReading=false;
   for(const reading of ac as any[]){
    const readingStart=Date.parse(String(reading.from)+"T00:00:00Z"),readingEnd=Date.parse(String(reading.to)+"T00:00:00Z");
@@ -98,10 +104,10 @@ export async function dashboardData(userId:number) {
    const ratio=overlapDays===readingDays?1:overlapDays/readingDays;
    acKwh+=Number(reading.kwh)*ratio;
   }
-  if(!hasReading)return bill;
+  if(!hasReading)return {...bill,avgPerDay,pricePerKwh};
   const totalAc=Math.round(acKwh*100)/100;
   const other=typeof bill.total==="number"?Math.max(0,Math.round((bill.total-totalAc)*100)/100):bill.other;
-  return {...bill,ac:totalAc,other};
+  return {...bill,ac:totalAc,other,avgPerDay,pricePerKwh};
  });
  const meters=await many("SELECT id,reading_date AS date,reading FROM meter_readings WHERE user_id=? ORDER BY reading_date DESC,id DESC",[ownerId]); return {bills:matchedBills,ac,meters};
 }

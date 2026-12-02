@@ -100,9 +100,8 @@ export async function dashboardData(userId:number) {
    const overlapStart=Math.max(billStart,readingStart),overlapEnd=Math.min(billEnd,readingEnd);
    if(overlapEnd<overlapStart)continue;
    hasReading=true;
-   const readingDays=Math.floor((readingEnd-readingStart)/86400000)+1,overlapDays=Math.floor((overlapEnd-overlapStart)/86400000)+1;
-   const ratio=overlapDays===readingDays?1:overlapDays/readingDays;
-   acKwh+=Number(reading.kwh)*ratio;
+   // Match AC Tracking: include the full reading whenever its date range overlaps this AC billing window.
+   acKwh+=Number(reading.kwh);
   }
   if(!hasReading)return {...bill,avgPerDay,pricePerKwh};
   const totalAc=Math.round(acKwh*100)/100;
